@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -18,7 +19,7 @@ import (
 )
 
 const (
-	DownloadBufferSize = 1 << 12
+	DownloadBufferSize = 1 << 20 // 1 MB buffer for better download performance (was 4 KB)
 )
 
 type ProgressUpdater interface {
@@ -201,7 +202,34 @@ func removeReferer(req *http.Request) {
 }
 
 func NewDownloadHttpClient() http.Client {
+	// Optimized HTTP transport for large file downloads
+	// - Increased TCP buffer sizes for better throughput
+	// - Disabled compression for binary files
+	// - Tuned connection pooling and timeouts
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		// Disable compression for binary files to reduce CPU overhead
+		DisableCompression: true,
+		// Increase buffer sizes for better throughput on high-bandwidth connections
+		WriteBufferSize: 1 << 20, // 1 MB
+		ReadBufferSize:  1 << 20, // 1 MB
+	}
+
 	return http.Client{
+		Transport: transport,
+		// Default timeout handled by context
+		Timeout: 0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// Remove the "Referer" header to enable downloads of files
 			// that are delivered via CDN and therefore may be redirected
